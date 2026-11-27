@@ -155,3 +155,48 @@ code {
   font-size: .85em; background: #0d1014;
   padding: 1px 5px; border-radius: 5px; border: 1px solid var(--line);
 }
+
+/* ------------------------------------------------- combined mount card */
+.tag.override { color: #c39bff; border-color: #4a3575; }
+
+.src-pill {
+  display: inline-block; font-size: .74rem; padding: 2px 9px;
+  border-radius: 999px; border: 1px solid var(--line); white-space: nowrap;
+}
+.src-pill.base { color: var(--accent); border-color: #2b4a72; background: #122033; }
+.src-pill.override { color: #c39bff; border-color: #4a3575; background: #211733; }
+
+.table-scroll { overflow-x: auto; }
+.mapping-table input.path-input {
+  width: 100%; min-width: 220px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: .82rem; color: var(--text); background: #0d1014;
+  border: 1px solid var(--line); border-radius: 7px; padding: 7px 10px;
+}
+.mapping-table input.path-input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.mapping-table input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+.mapping-table td { vertical-align: middle; }
+
+button.danger { color: #ffb3b3; border-color: #6e2b2b; }
+button.danger:hover:not(:disabled) { border-color: var(--err); }
+
+.path-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chip.path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: .78rem; padding: 2px 9px; border-radius: 7px;
+}
+.chip.path.bad { color: #ffb3b3; border-color: #6e2b2b; background: #2a1414; }
+.chip.path.omitted { color: var(--warn); border-color: #6b5420; background: #1d1a10; }
+
+.issue-list { margin-top: 8px; display: grid; gap: 6px; }
+.issue-line { font-size: .84rem; color: #ffc9c9; }
+.issue-line code { color: #ff9b9b; border-color: #6e2b2b; background: #2a1414; }
+
+td.ok { color: var(--ok); }
+td.error { color: var(--err); }
+
+.comb-history { margin-top: 16px; }
+.comb-history summary {
+  cursor: pointer; color: var(--muted); font-size: .86rem;
+  padding: 6px 0; user-select: none;
+}
+.comb-history[open] summary { margin-bottom: 8px; }

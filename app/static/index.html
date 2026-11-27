@@ -13,6 +13,135 @@
 </header>
 
 <main>
+  <section class="card" id="combined-card">
+    <div class="card-head">
+      <h2>组合挂载演练：基础卷 + 站点覆盖 → 同一挂载目录</h2>
+      <span class="badge" id="comb-status">—</span>
+    </div>
+    <p class="hint">
+      基础源沿用现有 <code>volume/</code> 卷；覆盖源 <code>override/</code> 独立发版，可以只含一张表或为空。
+      四个槽位分别指定挂载相对路径与是否必需；两源映射到同一路径时覆盖源胜出，撤下可选覆盖后回落到基础文件。
+      源或映射更新都会用真实文件重建整卷并原子切换 <code>combined → projections/proj-N</code>；投影失败则保留原挂载。
+    </p>
+
+    <div class="grid-2">
+      <div class="mount">
+        <h3>当前组合挂载 <span class="tag volume mono" id="comb-link">combined → …</span></h3>
+        <dl>
+          <dt>投影代次</dt><dd id="comb-rev">—</dd>
+          <dt>基础源代次</dt><dd id="comb-base-gen">—</dd>
+          <dt>覆盖源代次</dt><dd id="comb-ov-gen">—</dd>
+          <dt>映射版本</dt><dd id="comb-map-rev">—</dd>
+          <dt>切换时间</dt><dd id="comb-at" class="small">—</dd>
+        </dl>
+      </div>
+      <div class="mount">
+        <h3>覆盖源独立发版 <span class="tag override">override/</span></h3>
+        <p class="hint" style="margin:0 0 8px">文本框留空表示该版本不含此表；两个都留空即为空版本（撤下全部覆盖）。</p>
+        <div class="grid-2">
+          <label class="field">
+            <span>覆盖路由表 routes</span>
+            <textarea id="ov-routes-json" rows="4" spellcheck="false" placeholder='[{"id":"site-only","path":"/site","upstream":"site-v9","weight":100}]'></textarea>
+          </label>
+          <label class="field">
+            <span>覆盖上游表 upstreams</span>
+            <textarea id="ov-upstreams-json" rows="4" spellcheck="false" placeholder='[{"name":"site-v9","target":"10.8.8.8:8080"}]'></textarea>
+          </label>
+        </div>
+        <div class="row">
+          <button id="ov-publish-custom" class="primary">发布覆盖版本</button>
+          <button id="ov-publish-routes-sample">仅发布示例路由表</button>
+          <button id="ov-withdraw" class="ghost danger">撤下覆盖（发空版本）</button>
+          <span id="ov-result" class="result"></span>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:18px">挂载映射：挂载相对路径 + 是否必需</h3>
+    <div class="table-scroll">
+      <table class="mapping-table">
+        <thead>
+          <tr><th>来源</th><th>表槽位</th><th style="width:46%">挂载相对路径（留空=不映射）</th><th>必需</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="src-pill base">基础源</span></td>
+            <td class="mono small">routes</td>
+            <td><input type="text" id="map-base-routes-path" class="path-input" spellcheck="false" /></td>
+            <td><input type="checkbox" id="map-base-routes-required" /></td>
+          </tr>
+          <tr>
+            <td><span class="src-pill base">基础源</span></td>
+            <td class="mono small">upstreams</td>
+            <td><input type="text" id="map-base-upstreams-path" class="path-input" spellcheck="false" /></td>
+            <td><input type="checkbox" id="map-base-upstreams-required" /></td>
+          </tr>
+          <tr>
+            <td><span class="src-pill override">覆盖源</span></td>
+            <td class="mono small">routes</td>
+            <td><input type="text" id="map-override-routes-path" class="path-input" spellcheck="false" /></td>
+            <td><input type="checkbox" id="map-override-routes-required" /></td>
+          </tr>
+          <tr>
+            <td><span class="src-pill override">覆盖源</span></td>
+            <td class="mono small">upstreams</td>
+            <td><input type="text" id="map-override-upstreams-path" class="path-input" spellcheck="false" /></td>
+            <td><input type="checkbox" id="map-override-upstreams-required" /></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="row">
+      <button id="mapping-save" class="primary">保存映射并重新投影</button>
+      <button id="mapping-reset" class="ghost">恢复默认映射</button>
+      <button id="mapping-example-conflict" class="ghost">示例：文件占父目录</button>
+      <button id="mapping-example-missing" class="ghost">示例：缺必需文件</button>
+      <button id="mapping-example-omit" class="ghost">示例：全可选且缺失→移除路径</button>
+      <span id="mapping-result" class="result"></span>
+    </div>
+
+    <div id="comb-error" class="message error hidden">
+      <div><b>投影失败，原挂载保持不变</b>（仍为投影代次 <b id="comb-error-rev">?</b>）。已发布的源照常生效，修正后保存映射或重新投影即可。</div>
+      <div id="comb-error-message" class="small" style="margin-top:6px"></div>
+      <div id="comb-error-paths" class="path-chips"></div>
+      <div id="comb-error-issues" class="issue-list"></div>
+    </div>
+
+    <h3 style="margin-top:18px">挂载目录里每个文件的来源与代次</h3>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>挂载路径</th><th>来源</th><th>来源代次</th><th>文件摘要</th><th>大小</th></tr></thead>
+        <tbody id="comb-files-body"></tbody>
+      </table>
+    </div>
+    <div id="comb-omitted-wrap" class="row hidden" style="margin-top:8px">
+      <span class="small" style="color:var(--muted)">所有映射槽位均可缺省且未提供，已从整卷移除的路径：</span>
+      <span id="comb-omitted" class="path-chips"></span>
+    </div>
+
+    <div class="row">
+      <button id="comb-read">以网关方式读取组合挂载</button>
+      <button id="comb-reproject" class="ghost">重新生成投影</button>
+      <span id="comb-read-result" class="result"></span>
+    </div>
+    <div id="comb-read-table" class="result-table hidden">
+      <table>
+        <thead><tr><th>挂载路径</th><th>实读校验</th><th>表内容</th></tr></thead>
+        <tbody id="comb-read-body"></tbody>
+      </table>
+    </div>
+
+    <details class="comb-history">
+      <summary>投影 / 整卷切换记录（最近 30 条）</summary>
+      <div class="table-scroll">
+        <table class="small">
+          <thead><tr><th>时间</th><th>触发</th><th>结果</th><th>投影代次</th><th>映射版本</th><th>基础</th><th>覆盖</th></tr></thead>
+          <tbody id="comb-history-body"></tbody>
+        </table>
+      </div>
+    </details>
+  </section>
+
   <section class="card" id="status-card">
     <div class="card-head">
       <h2>现在读到什么</h2>

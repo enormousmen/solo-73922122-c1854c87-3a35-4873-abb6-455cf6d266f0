@@ -14,8 +14,10 @@ COPY app ./app
 COPY scripts ./scripts
 
 # /data is a bind mount owned by the invoking host user; the image only needs
-# the mountpoints to exist for the non-root run.
-RUN mkdir -p /data/volume /data/pinned
+# the mountpoints to exist for the non-root run.  "combined" is created at
+# runtime as an atomic symlink to projections/proj-N, so it is not a directory
+# here.
+RUN mkdir -p /data/volume /data/pinned /data/override /data/projections
 
 ENV HOME=/tmp
 

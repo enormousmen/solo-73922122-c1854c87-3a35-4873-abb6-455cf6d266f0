@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from . import combined as cb
 from . import config_store as cs
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -35,7 +36,11 @@ ALLOW_FAULT_INJECTION = os.environ.get("ALLOW_FAULT_INJECTION", "1") == "1"
 REPIN_ON_START = os.environ.get("REPIN_ON_START", "1") == "1"
 
 store = cs.ConfigStore(CONFIG_ROOT, pin_name=PIN_NAME)
-publish_lock = threading.Lock()
+# Combined base+override mount. All source/mapping mutations and their
+# projections serialise on lab.lock, so every switch carries one consistent
+# (base generation, override generation, mapping revision) tuple.
+lab = cb.CombinedLab(CONFIG_ROOT, base_volume=store.volume)
+publish_lock = lab.lock
 
 
 class Sessions:
@@ -191,6 +196,14 @@ async def lifespan(_: FastAPI):
         # a subPath mount is resolved once, here, and stays frozen afterwards.
         info = store.pin_subpath()
         print(f"[startup] pinned subPath file at generation {info['source_generation']}", flush=True)
+    try:
+        projection = lab.startup()
+        if projection.get("reused"):
+            print(f"[startup] combined mount kept at projection {projection.get('revision')}", flush=True)
+        else:
+            print(f"[startup] combined mount projection {projection.get('revision')}", flush=True)
+    except Exception as exc:  # noqa: BLE001 - page still works for other drills
+        print(f"[startup] combined projection unavailable: {exc}", flush=True)
     yield
 
 
@@ -284,13 +297,18 @@ def publish(body: PublishBody | None = None):
                 upstreams=body.upstreams if body else None,
             )
             manifest = store.publish(gen)
-    except (cs.ConfigError, TypeError, ValueError) as exc:
+            # Base source changed: regenerate the combined projection in the
+            # same critical section so the switch records this exact generation.
+            projection = lab.project_locked("base_publish")
+    except (cs.ConfigError, cb.ProjectionError, TypeError, ValueError) as exc:
         return error(400, "publish_failed", f"发布失败：{exc}")
     return {
         "published": manifest,
         "generation": gen.number,
         "routes": gen.routes,
         "upstreams": gen.upstreams,
+        "projection_ok": projection.get("ok", False),
+        "projection_error": projection.get("error"),
         "server_time": cs.utcnow(),
     }
 
@@ -463,6 +481,125 @@ def tables():
         }
     except cs.ConfigError as exc:
         return error(409, "read_incomplete", str(exc), retryable=True)
+
+
+# ------------------------------------------------- combined mount drill API
+
+class SlotMappingBody(BaseModel):
+    path: str = ""
+    required: bool = False
+
+
+class SourceMappingBody(BaseModel):
+    routes: SlotMappingBody = Field(default_factory=SlotMappingBody)
+    upstreams: SlotMappingBody = Field(default_factory=SlotMappingBody)
+
+
+class MappingBody(BaseModel):
+    base: SourceMappingBody
+    override: SourceMappingBody
+
+
+class OverridePublishBody(BaseModel):
+    # None / omitted => that table is not part of the new override release.
+    routes: list[dict] | None = None
+    upstreams: list[dict] | None = None
+
+
+@app.get("/api/combined/state")
+def combined_state():
+    return lab.state()
+
+
+@app.get("/api/combined/read")
+def combined_read():
+    try:
+        return lab.read_mount()
+    except cb.ProjectionError as exc:
+        return error(
+            409,
+            exc.code,
+            exc.message,
+            retryable=True,
+            issues=exc.issues,
+        )
+
+
+@app.put("/api/combined/mapping")
+def combined_mapping_update(body: MappingBody):
+    mapping = body.model_dump()
+    result = lab.update_mapping(mapping)
+    projection = result["projection"]
+    return {
+        "ok": True,
+        "mapping": result["mapping"],
+        "projection_ok": projection.get("ok", False),
+        "projection_revision": (projection.get("record") or {}).get("revision")
+        if projection.get("ok")
+        else None,
+        "projection_error": projection.get("error"),
+        "state": lab.state(),
+    }
+
+
+@app.post("/api/combined/mapping/reset")
+def combined_mapping_reset():
+    result = lab.reset_mapping()
+    projection = result["projection"]
+    return {
+        "ok": True,
+        "mapping": result["mapping"],
+        "projection_ok": projection.get("ok", False),
+        "projection_error": projection.get("error"),
+        "state": lab.state(),
+    }
+
+
+@app.post("/api/combined/reproject")
+def combined_reproject():
+    with lab.lock:
+        projection = lab.project_locked("manual_reproject")
+    if not projection.get("ok"):
+        return error(
+            409,
+            (projection.get("error") or {}).get("code", "projection_failed"),
+            (projection.get("error") or {}).get("message", "投影失败"),
+            retryable=False,
+            projection_error=projection.get("error"),
+        )
+    return {"ok": True, "projection": projection, "state": lab.state()}
+
+
+@app.post("/api/overlay/publish")
+def overlay_publish(body: OverridePublishBody | None = None):
+    try:
+        result = lab.publish_override(
+            routes=body.routes if body else None,
+            upstreams=body.upstreams if body else None,
+        )
+    except (TypeError, ValueError) as exc:
+        return error(400, "overlay_publish_failed", f"覆盖源发布失败：{exc}")
+    projection = result["projection"]
+    return {
+        "ok": True,
+        "override": result["override"],
+        "projection_ok": projection.get("ok", False),
+        "projection_error": projection.get("error"),
+        "state": lab.state(),
+    }
+
+
+@app.post("/api/overlay/withdraw")
+def overlay_withdraw():
+    result = lab.withdraw_override()
+    projection = result["projection"]
+    return {
+        "ok": True,
+        "override": result["override"],
+        "projection_ok": projection.get("ok", False),
+        "projection_error": projection.get("error"),
+        "state": lab.state(),
+    }
 
 
 @app.post("/api/debug/inject-torn")

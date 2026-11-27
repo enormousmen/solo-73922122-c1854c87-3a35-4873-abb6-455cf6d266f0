@@ -49,6 +49,59 @@ Compose 把 `./runtime` 整体绑进容器 `/data`，所以宿主机上可以直
 5. **整表快速读取（自动重试）**：`/api/read/atomic` 的按钮版本，一次读完
    两张表；若中途发布导致跨代，服务端原地重读最多 3 次，仍不行才报
    「请重试」。这是网关应采用的读法。
+6. **组合挂载演练（基础源 + 站点覆盖 → 同一挂载目录）**：详见下一节。
+
+## 组合挂载演练：基础配置 + 站点覆盖
+
+站点网关在**同一个挂载目录** `runtime/combined/` 里读基础配置和站点覆盖。
+页面顶部「组合挂载演练」卡片可以完整操作这件事，全部是真实文件与真实换链：
+
+| 角色 | 磁盘位置 | 发版方式 |
+| --- | --- | --- |
+| 基础源 base | `runtime/volume/`（沿用现有卷与 `..data` 代次布局） | 「发布下一代」，与原演练共用 |
+| 覆盖源 override | `runtime/override/ov-NNNNNN-<摘要>/` + `..data` | **独立发版**；一次可以只含 `routes` 或 `upstreams` 一张表，也可以发 `{}` 空版本（= 撤下全部覆盖） |
+| 映射 mapping | `runtime/mapping.json`（带 `revision`） | 页面表格编辑四个槽位的挂载相对路径与是否必需，保存即生效并自动投影 |
+| 组合投影 | `runtime/projections/proj-NNNNNN/` | 每次投影写一棵完整的**真实文件**树，再原子换链 `runtime/combined -> projections/proj-N` |
+
+规则与页面/接口行为一一对应：
+
+- **同路径覆盖优先**：base 与 override 的同一槽位（或任意两槽位）映射到同一
+  挂载路径时，投影只放覆盖源文件，并在来源列标出 `覆盖源 第 N 代`。
+- **撤下覆盖 → 回落基础**：覆盖槽位是可选（`required=false`）且新的空版本不
+  再提供该文件时，同一路径重新放入基础文件。
+- **全可选且未提供 → 移除路径**：某个挂载路径对应的所有槽位都不要求必需、
+  且没有任何来源提供文件时，整卷里不会出现该路径（连父目录也不会建），
+  页面在「已移除路径」中列出它。
+- **缺少必需文件**：任一 `required=true` 槽位在其来源版本里找不到文件，投影
+  失败，错误给出 `missing_required_file`、挂载路径、槽位与期望的源文件路径。
+- **同源目标路径不得相同**：同一来源的 routes / upstreams 必须映射到不同路径，
+  否则报 `duplicate_target_same_source` 并列出路径与槽位。
+- **文件占用另一文件的父目录**：例如 `gw-file` 与 `gw-file/upstreams.json`
+  同时要落地，报 `parent_directory_occupied`，并把两条相关路径都列出。只有
+  真正会落地的文件参与这项检查；按上一条会被移除的可选路径不会误报。
+- **非法路径**：绝对路径、含 `..` 越界、反斜杠 / NUL 字符分别报
+  `invalid_path` / `unsafe_path`。
+- **投影失败保留原挂载**：任何投影错误都不会移动当前 `combined` 链接，页面
+  红字提示「原挂载仍为投影第 M 代」，已发布的 base / override 源版本照常
+  保留；修正映射后保存或点「重新生成投影」即可。
+- **并发发版对应一致三元组**：base 发布、override 发布、映射保存以及
+  「写整卷 + 换链」全部在同一把可重入锁内完成。每条投影记录都固化
+  `(base_generation, override_generation, mapping_revision)` 与每个文件的
+  来源 / 来源代次 / 摘要；并发两源发版后，最后一次切换的三元组必然等于当时
+  已生效的最新源版本与映射，历史记录中的三元组单调、无空洞，且每个投影文件
+  的摘要都能在它声明的来源版本目录里核对一致。
+
+宿主机上可以直接观察整卷切换：
+
+```bash
+ls -l runtime/combined                 # combined -> projections/proj-00000N
+find runtime/projections/proj-00000N   # 全是真实常规文件，不是符号链接
+cat runtime/mapping.json               # 当前映射版本
+ls -l runtime/override/..data          # 覆盖源当前版本
+```
+
+页面还提供「以网关方式读取组合挂载」：服务端穿过当前 `combined` 链接逐个读
+真实文件、重算摘要并展示表内容；底部有最近 30 条投影 / 切换记录。
 
 ## 演示脚本做了什么
 
@@ -63,9 +116,16 @@ Compose 把 `./runtime` 整体绑进容器 `/data`，所以宿主机上可以直
    半读），提示重试，并给出两张表各自的代次；
 6. 重试一次 → 两张表同代，返回路由与上游；
 7. 注入「上游表截断」后读取 → 期望 409、`retryable=true`、提示重试；
-   清除注入后重新读取成功。
+   清除注入后重新读取成功；
+8. 组合挂载：发布只含路由表的覆盖版本 → 同路径路由来自覆盖源第 1 代、
+   上游仍来自基础源，`/api/combined/read` 摘要全部一致；
+9. 撤下覆盖（发空版本）→ 同路径回落到基础文件；
+10. 分别保存「缺必需覆盖文件」与「文件占父目录」映射 → 投影失败并指出
+    `routes.json` 或 `gw-file` / `gw-file/upstreams.json`，原投影代次保留；
+11. 恢复默认映射 → 投影重新健康，两条默认路径都来自基础源。
 
-任何一项不符合预期，脚本以非零码退出。
+任何一项不符合预期，脚本以非零码退出。脚本按当前源代次取相对值，可对同一
+实例重复运行（页面级 `ui_check.js` 仍要求全新空实例）。
 
 ## API 摘要
 
@@ -79,6 +139,13 @@ Compose 把 `./runtime` 整体绑进容器 `/data`，所以宿主机上可以直
 | GET | `/api/subpath` | 读固定挂载，返回是否落后于卷 |
 | POST | `/api/subpath/rebuild` | 重建固定挂载（相当于重建 Pod） |
 | GET | `/api/tables` | 原始两张表 + 固定文件，便于页面外复现 |
+| GET | `/api/combined/state` | 组合挂载：映射版本、两源代次、当前投影记录（每文件来源/代次/摘要）、缺失路径、错误与切换历史 |
+| GET | `/api/combined/read` | 穿过 `combined` 链接实读全部挂载文件，重算摘要并返回表行 |
+| PUT | `/api/combined/mapping` | 保存四槽位 `{path, required}` 映射（映射版本 +1）并立即投影；投影失败时响应体带 `projection_error`，旧挂载保留 |
+| POST | `/api/combined/mapping/reset` | 恢复默认同名映射并重新投影 |
+| POST | `/api/combined/reproject` | 按当前源与映射重新生成整卷（失败返回 409 与结构化路径错误） |
+| POST | `/api/overlay/publish` | 覆盖源独立发版，body 可只含 `routes` 或 `upstreams`，都省略/为 null 即空版本 |
+| POST | `/api/overlay/withdraw` | 发布空覆盖版本，撤下全部覆盖文件 |
 | POST | `/api/debug/inject-torn` | 故障注入：`truncated` / `missing` / `stale_mix` |
 | POST | `/api/debug/clear` | 清除注入，恢复到最新完整代次 |
 
@@ -89,7 +156,7 @@ Compose 把 `./runtime` 整体绑进容器 `/data`，所以宿主机上可以直
 
 | 环境变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `CONFIG_ROOT` | `./runtime` | 卷目录，其中包含 `volume/` 与 `pinned/` |
+| `CONFIG_ROOT` | `./runtime` | 状态目录，包含 `volume/`、`pinned/`、`override/`、`projections/`、`combined` 与 `mapping.json` |
 | `PIN_NAME` | `routes.json` | 被 subPath 固定的文件名 |
 | `SESSION_TTL_SECONDS` | `1800` | 暂停中的读取会话存活时间 |
 | `REPIN_ON_START` | `1` | 进程启动时重建固定挂载（等价于新建 Pod） |
@@ -99,10 +166,10 @@ Compose 把 `./runtime` 整体绑进容器 `/data`，所以宿主机上可以直
 ## 测试
 
 ```bash
-python3 -m pytest tests/ -q          # 13 项 API / 文件层测试
-BASE=http://127.0.0.1:8000 python3 scripts/scenario.py   # 端到端脚本（HTTP）
+python3 -m pytest tests/ -q          # 28 项 API / 文件层 / 并发一致性测试
+BASE=http://127.0.0.1:8000 python3 scripts/scenario.py   # 端到端脚本（HTTP，64 项断言）
 
-# 页面级（jsdom 驱动真实页面脚本，29 项检查；需全新实例，空 CONFIG_ROOT）
+# 页面级（jsdom 驱动真实页面脚本，54 项检查；需全新实例，空 CONFIG_ROOT）
 mkdir -p /tmp/uitest && (cd /tmp/uitest && npm install jsdom@26)
 JSDOM_PATH=/tmp/uitest/node_modules/jsdom BASE=http://127.0.0.1:8000/ \
   node tests/ui/ui_check.js

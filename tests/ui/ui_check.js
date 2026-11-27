@@ -134,6 +134,71 @@ async function waitFor(fn, label, timeout = 5000) {
   check('atomic read succeeds', $('dir-status').textContent === '同代读取成功');
   check('atomic message mentions generation', $('dir-message').textContent.includes('同属第'), $('dir-message').textContent);
 
+  // 10. combined base+override mount drill
+  await waitFor(() => $('comb-rev').textContent.startsWith('第'), 'combined initial projection');
+  check('combined badge healthy', $('comb-status').className.includes('ok'), $('comb-status').textContent);
+  check('combined tuple shows base gen 2', $('comb-base-gen').textContent.includes('第 2 代'), $('comb-base-gen').textContent);
+  check('default mapping path populated', $('map-base-routes-path').value === 'routes.json', $('map-base-routes-path').value);
+  check('base routes required checked', $('map-base-routes-required').checked === true);
+  check('override routes optional by default', $('map-override-routes-required').checked === false);
+  const initialFiles = $('comb-files-body').textContent;
+  check('mount table lists both default files', initialFiles.includes('routes.json') && initialFiles.includes('upstreams.json'));
+  check('mount files attributed to base gen 2', initialFiles.includes('基础源') && initialFiles.includes('第 2 代'));
+
+  // 10a. publish an override release containing only the routes table
+  $('ov-publish-routes-sample').click();
+  await waitFor(() => $('ov-result').textContent.includes('已发布'), 'override sample published');
+  await waitFor(() => {
+    const t = $('comb-files-body').textContent;
+    return t.includes('覆盖源') && t.includes('第 1 代');
+  }, 'override attribution shown');
+  const overriddenFiles = $('comb-files-body').textContent;
+  check('routes attributed to override gen 1', overriddenFiles.includes('覆盖源') && overriddenFiles.includes('第 1 代'));
+  check('upstreams still attributed to base', overriddenFiles.includes('基础源'));
+  check('override tuple shows gen 1', $('comb-ov-gen').textContent.includes('第 1 代'), $('comb-ov-gen').textContent);
+
+  // gateway-style read through the combined mount verifies real bytes
+  $('comb-read').click();
+  await waitFor(() => $('comb-read-result').textContent.includes('摘要一致'), 'combined read ok');
+  check('combined read shows override row', $('comb-read-body').textContent.includes('site-only'));
+  check('combined read table visible', !$('comb-read-table').classList.contains('hidden'));
+
+  // 10b. withdraw the optional override -> same path falls back to base
+  $('ov-withdraw').click();
+  await waitFor(() => $('ov-result').textContent.includes('空覆盖版本'), 'withdraw result');
+  await waitFor(() => !$('comb-files-body').textContent.includes('覆盖源'), 'override attribution gone');
+  const fallbackFiles = $('comb-files-body').textContent;
+  check('after withdraw files fall back to base', fallbackFiles.includes('基础源') && !fallbackFiles.includes('覆盖源'));
+  check('withdrawn override keeps generation counter', $('comb-ov-gen').textContent.includes('第 2 代'), $('comb-ov-gen').textContent);
+
+  // 10c. missing required override file -> error paths, old mount retained
+  $('mapping-example-missing').click();
+  await waitFor(() => !$('comb-error').classList.contains('hidden'), 'missing-required error panel');
+  check('missing required reports routes.json path', $('comb-error-paths').textContent.includes('routes.json'), $('comb-error-paths').textContent);
+  check('missing required names code', $('comb-error-issues').textContent.includes('missing_required_file'));
+  check('failure badge shown', $('comb-status').className.includes('err'), $('comb-status').className);
+  check('retained mount still lists base routes.json', $('comb-files-body').textContent.includes('routes.json') && $('comb-files-body').textContent.includes('基础源'));
+
+  // 10d. all-optional unprovided path -> removed from projection
+  $('mapping-example-omit').click();
+  await waitFor(() => !$('comb-omitted-wrap').classList.contains('hidden'), 'omitted paths shown');
+  check('omitted path named', $('comb-omitted').textContent.includes('override-only/routes.json'), $('comb-omitted').textContent);
+  check('omitted path has no file row', !Array.from($('comb-files-body').querySelectorAll('tr td.mono')).some(td => td.textContent.includes('override-only/')));
+
+  // 10e. file occupying another file's parent directory -> both paths reported
+  $('mapping-example-conflict').click();
+  await waitFor(() => $('comb-error-paths').textContent.includes('gw-file/upstreams.json'), 'conflict paths shown');
+  check('conflict reports parent path', $('comb-error-paths').textContent.includes('gw-file'), $('comb-error-paths').textContent);
+  check('conflict code shown', $('comb-error-issues').textContent.includes('parent_directory_occupied'));
+
+  // 10f. reset mapping -> healthy default projection again
+  $('mapping-reset').click();
+  await waitFor(() => $('comb-error').classList.contains('hidden'), 'error cleared after reset');
+  await waitFor(() => $('map-base-routes-path').value === 'routes.json', 'form reset');
+  check('reset restores default paths', $('map-base-upstreams-path').value === 'upstreams.json' && $('map-override-routes-path').value === 'routes.json');
+  check('reset mount has both default files', $('comb-files-body').textContent.includes('routes.json') && $('comb-files-body').textContent.includes('upstreams.json'));
+  check('healthy badge after reset', $('comb-status').className.includes('ok'), $('comb-status').textContent);
+
   const failed = results.filter(r => !r.ok);
   console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
   window.close();

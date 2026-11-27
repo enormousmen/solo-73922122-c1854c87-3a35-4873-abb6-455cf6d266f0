@@ -20,9 +20,13 @@ services:
       # re-resolved then. Publishing while it runs leaves the pin stale.
       REPIN_ON_START: "1"
     volumes:
-      # One bind mount = the local "volume". Inside it the app keeps the real
-      # ConfigMap layout: data-<generation>/ dirs, a ..data symlink and per-file
-      # symlinks through ..data. Publishing swaps ..data atomically.
+      # One bind mount = the local "volume". Inside it the app keeps:
+      #   volume/      base ConfigMap layout (data-<gen>/ dirs + ..data link)
+      #   pinned/      subPath-style frozen pin
+      #   override/    independently released site override source
+      #   projections/ full real-file projection trees proj-N/
+      #   combined     atomic symlink to projections/proj-N (the merged mount)
+      # Publishing swaps ..data / the combined link atomically.
       # The subPath-style pin is a hard link under /data/pinned (see README).
       - ./runtime:/data
     healthcheck:

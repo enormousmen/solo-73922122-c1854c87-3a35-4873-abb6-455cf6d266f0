@@ -86,6 +86,7 @@ docker compose ps
 echo
 echo "Page: $BASE/"
 echo "Host-visible files: ./runtime/volume (directory mount), ./runtime/pinned (subPath pin)"
+echo "Combined mount:    readlink runtime/combined && find runtime/combined -type f"
 echo "Inspect:  ls -l runtime/volume && readlink runtime/volume/..data"
 echo "Logs:     docker compose logs -f gateway"
 
