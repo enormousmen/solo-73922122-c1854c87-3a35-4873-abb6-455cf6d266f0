@@ -1,0 +1,4 @@
+# runtime/
+# Local scratch state for the ConfigMap mount lab. The directory mount reads
+# runtime/volume/ and the subPath pin lives in runtime/pinned/.
+# Kept empty so the app can initialise a first generation on startup.

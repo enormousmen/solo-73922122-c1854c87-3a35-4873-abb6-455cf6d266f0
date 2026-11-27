@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ConfigMap 挂载读一致性排查</title>
+<link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+<header>
+  <h1>ConfigMap 挂载读一致性排查</h1>
+  <p class="sub">目录挂载（<code>..data</code> 原子换链）与 <code>subPath</code> 固定挂载的读法对照</p>
+</header>
+
+<main>
+  <section class="card" id="status-card">
+    <div class="card-head">
+      <h2>现在读到什么</h2>
+      <button id="refresh" class="ghost">刷新</button>
+    </div>
+    <div class="grid-2">
+      <div class="mount">
+        <h3>目录挂载 <span class="tag volume">volume/</span></h3>
+        <dl>
+          <dt>当前代次</dt><dd id="vol-gen">—</dd>
+          <dt>数据目录</dt><dd id="vol-dir" class="mono small">—</dd>
+          <dt>发布时间</dt><dd id="vol-time" class="small">—</dd>
+          <dt>路由表代次</dt><dd id="vol-routes-gen">—</dd>
+          <dt>上游表代次</dt><dd id="vol-upstreams-gen">—</dd>
+          <dt>两表同代</dt><dd id="vol-consistent">—</dd>
+        </dl>
+      </div>
+      <div class="mount">
+        <h3>固定挂载 <span class="tag subpath">subPath</span></h3>
+        <dl>
+          <dt>固定文件代次</dt><dd id="pin-gen">—</dd>
+          <dt>固定时间</dt><dd id="pin-time" class="small">—</dd>
+          <dt>固定文件大小</dt><dd id="pin-size">—</dd>
+        </dl>
+        <p id="pin-stale" class="warn hidden"></p>
+      </div>
+    </div>
+    <p id="state-error" class="error hidden"></p>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>发布配置</h2>
+      <button id="publish" class="primary">发布下一代</button>
+    </div>
+    <p class="hint">发布包含整张路由表与上游表。默认由服务端生成第 N+1 代内容；也可在下方填入自定义表后“按此内容发布”。</p>
+    <div class="grid-2">
+      <label class="field">
+        <span>路由表 routes.json <small>（留空则自动生成）</small></span>
+        <textarea id="routes-json" rows="7" spellcheck="false" placeholder='[{"id":"r1","path":"/api/orders","upstream":"orders-v1","weight":100}]'></textarea>
+      </label>
+      <label class="field">
+        <span>上游表 upstreams.json <small>（留空则自动生成）</small></span>
+        <textarea id="upstreams-json" rows="7" spellcheck="false" placeholder='[{"name":"orders-v1","target":"10.0.1.11:8080"}]'></textarea>
+      </label>
+    </div>
+    <div class="row">
+      <button id="publish-custom">按此内容发布</button>
+      <span id="publish-result" class="result"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>按目录挂载读两张表</h2>
+      <span class="badge" id="dir-status">未开始</span>
+    </div>
+    <p class="hint">先读路由表 → 暂停（此时可照常发布）→ 继续读上游表。两张表必须来自同一代，否则提示重试。</p>
+    <div class="row">
+      <button id="read-begin">开始读取（读完路由表后暂停）</button>
+      <button id="read-continue" disabled>继续（读上游表）</button>
+      <button id="read-atomic" class="ghost">整表快速读取（自动重试）</button>
+      <button id="read-reset" class="ghost">重置</button>
+    </div>
+    <div id="dir-pause" class="pause hidden">
+      <p>已在第 <b id="pause-gen">?</b> 代暂停，<span class="mono small" id="pause-at">—</span>。现在发布，再点“继续”。</p>
+    </div>
+    <p id="dir-message" class="message hidden"></p>
+    <div id="dir-result" class="result-table hidden">
+      <div class="row spread">
+        <span>读取成功：两张表同代</span>
+        <span class="chip ok" id="dir-result-gen"></span>
+      </div>
+      <table>
+        <thead><tr><th>来源</th><th>代次</th><th>内容</th></tr></thead>
+        <tbody id="dir-result-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>按 subPath 固定挂载读路由表</h2>
+      <button id="rebuild" class="primary">重建挂载</button>
+    </div>
+    <p class="hint">subPath 只在 Pod/容器重建时刷新。卷更新后固定文件仍是旧的，此时页面会提示重建；重建后应读到新文件。</p>
+    <div class="row">
+      <button id="subpath-read">读取固定挂载</button>
+      <span id="subpath-result" class="result"></span>
+    </div>
+    <p id="subpath-warning" class="warn hidden"></p>
+    <div id="subpath-table" class="result-table hidden">
+      <table>
+        <thead><tr><th>固定文件代次</th><th>卷当前代次</th><th>路由</th></tr></thead>
+        <tbody id="subpath-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card muted">
+    <div class="card-head">
+      <h2>故障注入（演示“读不全/读到半代”）</h2>
+    </div>
+    <p class="hint">把 <code>..data</code> 指向故意损坏的副本，验证读取方会拒绝混用并提示重试。属于演示工具，可通过 <code>ALLOW_FAULT_INJECTION=0</code> 关闭。</p>
+    <div class="row">
+      <button id="inject-truncated" class="ghost">注入：上游表被截断</button>
+      <button id="inject-missing" class="ghost">注入：上游表缺失</button>
+      <button id="inject-mix" class="ghost">注入：两表不同代</button>
+      <button id="inject-clear" class="ghost">清除注入</button>
+      <span id="inject-result" class="result"></span>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <span id="server-time"></span>
+</footer>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

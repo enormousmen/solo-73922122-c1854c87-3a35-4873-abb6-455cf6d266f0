@@ -1,0 +1,54 @@
+name: configmap-mount-lab
+
+services:
+  gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: configmap-mount-lab:local
+    container_name: configmap-mount-lab
+    # Run as the invoking user so files written through the bind mount stay
+    # owned by you (the host can then inspect and clean ./runtime).
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    ports:
+      - "8000:8000"
+    environment:
+      CONFIG_ROOT: /data
+      PIN_NAME: routes.json
+      ALLOW_FAULT_INJECTION: "1"
+      # Each container start == Pod (re)creation, so the subPath-style pin is
+      # re-resolved then. Publishing while it runs leaves the pin stale.
+      REPIN_ON_START: "1"
+    volumes:
+      # One bind mount = the local "volume". Inside it the app keeps the real
+      # ConfigMap layout: data-<generation>/ dirs, a ..data symlink and per-file
+      # symlinks through ..data. Publishing swaps ..data atomically.
+      # The subPath-style pin is a hard link under /data/pinned (see README).
+      - ./runtime:/data
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2)"
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+    restart: unless-stopped
+
+  # Optional: runs the scripted walkthrough inside the Compose network, so the
+  # demo needs no Python on the host.
+  #   docker compose --profile demo run --rm scenario
+  scenario:
+    image: configmap-mount-lab:local
+    profiles: ["demo"]
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    depends_on:
+      gateway:
+        condition: service_healthy
+    environment:
+      BASE: http://gateway:8000
+    volumes:
+      - ./scripts:/app/scripts:ro
+    entrypoint: ["python3", "/app/scripts/scenario.py"]
